@@ -1,16 +1,43 @@
 
-# AI-Powered Invoice Processing Workflow
+# AI-Powered Invoice Processor
 
-A working implementation of the architecture from the presentation:
+Upload an invoice image or PDF in the Streamlit app, or run the command-line
+program. The app turns each invoice page into an image, asks the Gemini vision
+model to read its fields, checks the response, and shows or saves validated
+JSON.
 
+## How it works
+
+```mermaid
+flowchart TD
+    A["Invoice image or PDF"] --> B{"How you run it"}
+    B -->|Streamlit upload| C["streamlit_app.py"]
+    B -->|Command line| D["main.py"]
+    C --> E["Convert every page to PNG"]
+    D --> E
+    E --> F["Gemini reads the invoice"]
+    F --> G["Structured JSON response"]
+    G --> H["Pydantic checks required fields and types"]
+    H -->|Valid| I{"Output"}
+    I -->|Streamlit| J["Show result and offer JSON download"]
+    I -->|Command line| K["Print result and save a .json file"]
+    H -->|Invalid| L["Show validation error"]
 ```
-Invoice (PDF/image) -> Python Processing -> Vision Model API
-    -> Structured Response (JSON) -> Pydantic Validation -> Final Output
-```
 
-It sends an invoice image or PDF to Gemini's vision model, forces a
-structured JSON answer out of it, then validates that answer against a
-Pydantic schema before it's considered trustworthy.
+In simple terms: give the app an invoice, let the vision model read it, then
+validate the result before using it. PDFs with multiple pages are handled one
+page at a time in the same extraction request. The invoice is sent to Gemini,
+so processing requires a configured API key and may incur provider charges.
+
+## Screenshots
+
+**Streamlit upload page**
+
+![Invoice Processor Streamlit upload page](docs/screenshots/streamlit-home.png)
+
+**Sample invoice used for testing**
+
+![Sample invoice image](sample_invoices/sample_invoice.png)
 
 ## Project files, mapped to the architecture diagram
 
@@ -133,8 +160,9 @@ rather than being the only thing standing between free text and your database.
 - **Multi-page invoices**: already handled — `pdf_utils.py` sends every page
   of a PDF to the model in one request.
 
-## A note on cost
+## API usage and cost
 
-Each run is a real, billed API call (a few cents at most at Haiku pricing
-for a typical invoice). `test_validation.py` is free — use it to check your
-schema logic before you start spending credit on `main.py`.
+Each invoice run sends data to the configured Gemini API and may be billed
+according to your Google AI plan and model pricing. Check the current provider
+pricing before processing invoices. `test_validation.py` does not call the
+API and can be run without spending API credit.
