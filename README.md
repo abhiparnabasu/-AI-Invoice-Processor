@@ -23,30 +23,55 @@ be downloaded as CSV alongside each available invoice JSON.
 
 ```mermaid
 flowchart TD
-    A["Invoice image or PDF"] --> B{"How you run it"}
-    B -->|Streamlit upload| C["streamlit_app.py"]
-    B -->|Command line| D["main.py"]
-    C --> E["Convert every page to PNG"]
-    D --> E
-    E --> F["Gemini reads the invoice"]
-    F --> G["Structured JSON response"]
-    G --> H["Pydantic checks required fields and types"]
-    H -->|Valid| I{"Output"}
-    I -->|Streamlit| J["Show result and offer JSON download"]
-    I -->|Command line| K["Print result and save a .json file"]
-    H -->|Invalid| L["Show validation error"]
+  subgraph APP["Streamlit batch workflow"]
+    A["Select one or more invoice files"] --> B["Process files sequentially"]
+    B --> C{"SHA-256 already in local history?"}
+    C -->|Yes| D["Mark exact duplicate; skip model call"]
+    C -->|No| E["Convert PDF pages to images"]
+    E --> F["Gemini extracts invoice fields"]
+    F --> G{"Pydantic schema valid?"}
+    G -->|No| H["Record this file as failed"]
+    G -->|Yes| I{"Vendor and invoice number already saved?"}
+    I -->|Yes| J["Mark identity duplicate"]
+    I -->|No| K["Audit line items, subtotal, tax, and total"]
+    K --> L["Save invoice and audit status to local SQLite history"]
+    D --> M["Show per-file results; export batch CSV and invoice JSON"]
+    H --> M
+    J --> M
+    L --> M
+    M --> N["Continue with next file"]
+    L --> O["Search history and view spending by vendor/currency"]
+  end
+
+  subgraph CLI["Command-line workflow"]
+    P["Provide one invoice file"] --> Q["Convert pages, extract, and validate"]
+    Q -->|Valid| R["Print result and save JSON"]
+    Q -->|Invalid or API error| S["Report processing error"]
+  end
 ```
 
-In simple terms: give the app an invoice, let the vision model read it, then
-validate the result before using it. PDFs with multiple pages are handled one
-page at a time in the same extraction request. The invoice is sent to Gemini,
-so processing requires a configured API key and may incur provider charges.
+The Streamlit app processes selected files one at a time. Exact file duplicates
+are caught before contacting Gemini; a matching vendor and invoice number is
+checked after extraction. Valid invoices are arithmetically audited and saved
+to local history, with discrepancies flagged for review rather than silently
+rejected. A failure on one file does not stop the rest of the batch. The CLI
+processes one file and saves validated JSON. PDFs can contain multiple pages,
+which are sent together for extraction. Gemini processing requires an API key
+and may incur provider charges.
 
 ## Screenshots
 
-**Streamlit upload page**
+**Batch upload**
 
-![Invoice Processor Streamlit upload page](docs/screenshots/streamlit-home.png)
+![Invoice Processor batch upload screen](docs/screenshots/streamlit-batch-upload.png)
+
+**Interactive spending summary**
+
+![Invoice Processor spending chart](docs/screenshots/streamlit-spending.png)
+
+**Searchable invoice history**
+
+![Invoice Processor invoice history](docs/screenshots/streamlit-history.png)
 
 **Sample invoice used for testing**
 
@@ -62,7 +87,10 @@ so processing requires a configured API key and may incur provider charges.
 | `vision_extractor.py` | **Vision Model API** — gets structured fields from the page image(s) |
 | `schemas.py` | The `Invoice` Pydantic schema — the **Structured Response** contract |
 | `validator.py` | **Pydantic Validation** — checks the response against `schemas.py` |
-| `test_validation.py` | Proves the validation layer works, no API key needed |
+| `batch_processor.py` | Processes multiple uploads, skips exact duplicates, and isolates per-file failures |
+| `invoice_audit.py` | Checks invoice arithmetic and reports discrepancies for review |
+| `invoice_store.py` | Stores invoices in SQLite and handles duplicate lookup, search, and summaries |
+| `test_validation.py`, `test_invoice_*.py`, `test_batch_processor.py` | Validate schema, storage, audit, and batch behavior without API calls |
 | `example_output.json` | What a validated result looks like |
 | `sample_invoices/sample_invoice.png` | A test invoice you can run immediately |
 
