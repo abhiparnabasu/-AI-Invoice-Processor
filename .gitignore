@@ -8,6 +8,7 @@ __pycache__/
 *.pyc
 sample_invoices/*.json
 .streamlit/secrets.toml
+invoice_history.sqlite3*
 
 # Test, type-check, and build artifacts
 .coverage

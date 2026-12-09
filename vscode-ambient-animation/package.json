@@ -1,0 +1,25 @@
+{
+  "name": "ambient-motion",
+  "displayName": "Ambient Motion",
+  "description": "A calm, animated ambient scene in the VS Code Explorer sidebar.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "views": {
+      "explorer": [
+        {
+          "id": "ambientMotion.panel",
+          "name": "Ambient Motion",
+          "type": "webview"
+        }
+      ]
+    }
+  }
+}

@@ -6,6 +6,19 @@ program. The app turns each invoice page into an image, asks the Gemini vision
 model to read its fields, checks the response, and shows or saves validated
 JSON.
 
+The Streamlit app also keeps a local SQLite history. It skips exact file
+duplicates before calling Gemini and flags invoices with a matching vendor and
+invoice number after extraction. Search the history or review spending totals
+grouped by vendor and currency. Arithmetic checks compare line-item sums,
+subtotal, tax, and invoice total when those values are present; discrepancies
+are flagged for human review and do not block processing. The database is
+stored in the project folder; keep the machine and workspace secure because
+invoice details are stored there.
+
+Select multiple files to process a batch sequentially. Exact duplicates are
+skipped, individual failures do not stop later files, and the batch report can
+be downloaded as CSV alongside each available invoice JSON.
+
 ## How it works
 
 ```mermaid

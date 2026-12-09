@@ -1,11 +1,18 @@
 """Streamlit interface for uploading and processing invoices."""
 
+import base64
+import csv
+import io
 import json
-import tempfile
 from pathlib import Path
 
 import streamlit as st
+import streamlit.components.v1 as components
 from pydantic import ValidationError
+
+from batch_processor import process_invoice_batch
+from invoice_audit import audit_invoice
+from invoice_store import DuplicateInvoiceError, InvoiceStore
 
 st.set_page_config(page_title="Invoice Processor", page_icon="🧾")
 st.markdown(
@@ -100,28 +107,6 @@ st.markdown(
         margin: 0.65rem 0 0;
         color: rgba(240, 245, 255, 0.82);
         font-size: 1rem;
-    }
-    .invoice-orb {
-        position: absolute;
-        z-index: 0;
-        width: 9rem;
-        aspect-ratio: 1;
-        border-radius: 50%;
-        filter: blur(1px);
-        pointer-events: none;
-    }
-    .invoice-orb-one {
-        top: -4rem;
-        right: 18%;
-        background: radial-gradient(circle at 35% 35%, rgba(68, 242, 222, 0.45), rgba(68, 242, 222, 0));
-        animation: invoice-drift-one 8s ease-in-out infinite alternate;
-    }
-    .invoice-orb-two {
-        right: -2rem;
-        bottom: -5rem;
-        width: 13rem;
-        background: radial-gradient(circle at 40% 40%, rgba(211, 101, 255, 0.42), rgba(211, 101, 255, 0));
-        animation: invoice-drift-two 10s ease-in-out infinite alternate;
     }
     .invoice-float-object {
         position: absolute;
@@ -227,12 +212,6 @@ st.markdown(
         0%, 100% { opacity: 1; transform: scale(1); }
         50% { opacity: 0.55; transform: scale(0.78); }
     }
-    @keyframes invoice-drift-one {
-        to { transform: translate(2rem, 1.5rem) scale(1.18); }
-    }
-    @keyframes invoice-drift-two {
-        to { transform: translate(-1.5rem, -1rem) scale(1.12); }
-    }
     @keyframes invoice-doc-bob {
         0%, 100% { transform: translateY(0) rotate(9deg); }
         50% { transform: translateY(-9px) rotate(4deg); }
@@ -259,8 +238,6 @@ st.markdown(
         .invoice-hero::after,
         .invoice-hero-icon,
         .invoice-hero-dot,
-        .invoice-orb-one,
-        .invoice-orb-two,
         .invoice-float-object {
             animation: none;
         }
@@ -271,8 +248,6 @@ st.markdown(
     }
     </style>
     <div class="invoice-hero">
-        <span class="invoice-orb invoice-orb-one" aria-hidden="true"></span>
-        <span class="invoice-orb invoice-orb-two" aria-hidden="true"></span>
         <span class="invoice-float-object invoice-float-doc" aria-hidden="true"></span>
         <span class="invoice-float-object invoice-float-coin" aria-hidden="true">$</span>
         <span class="invoice-float-object invoice-float-check" aria-hidden="true">✓</span>
@@ -291,37 +266,354 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-uploaded_file = st.file_uploader(
-    "Choose an invoice",
-    type=["pdf", "png", "jpg", "jpeg", "webp"],
+st.markdown(
+        """
+        <style>
+        :root {
+                --invoice-green: #087f68;
+                --invoice-green-dark: #075e50;
+                --invoice-coral: #f0875d;
+                --invoice-ink: #172a2d;
+        }
+        main .block-container {
+                max-width: 1240px;
+                padding-top: 2rem;
+                padding-bottom: 4rem;
+        }
+        .invoice-hero {
+                padding: 2rem 2.25rem;
+                border: 1px solid rgba(151, 235, 208, 0.3);
+                border-radius: 12px;
+                background:
+                        linear-gradient(115deg, rgba(7, 42, 48, 0.96), rgba(8, 91, 77, 0.92) 58%, rgba(14, 67, 87, 0.96)),
+                        repeating-linear-gradient(135deg, transparent 0 18px, rgba(255,255,255,0.06) 18px 19px);
+                box-shadow: 0 14px 38px rgba(4, 44, 44, 0.18);
+        }
+        .invoice-hero::before {
+                inset: 0;
+                background: repeating-linear-gradient(135deg, transparent 0 28px, rgba(255,255,255,0.035) 28px 29px);
+                animation: none;
+        }
+        .invoice-hero::after {
+                height: 3px;
+                background: linear-gradient(90deg, #51d6b1, #ffae72, #7ec9e8);
+                background-size: 100% 100%;
+                animation: none;
+        }
+        .invoice-hero-title h1 {
+                letter-spacing: 0;
+        }
+        .invoice-hero-icon {
+                filter: none;
+        }
+        .invoice-hero-badge {
+                border-radius: 6px;
+                letter-spacing: 0.08em;
+        }
+        div[data-testid="stFileUploader"] section {
+                min-height: 150px;
+                border: 1px dashed rgba(8, 127, 104, 0.58);
+                border-radius: 10px;
+                background: linear-gradient(120deg, rgba(31, 188, 145, 0.07), rgba(240, 135, 93, 0.06));
+        }
+        div[data-testid="stFileUploader"] section:hover {
+                transform: translateY(-2px);
+                border-color: var(--invoice-green);
+                box-shadow: 0 8px 24px rgba(8, 127, 104, 0.13);
+        }
+        div[data-testid="stBaseButton-primary"] button {
+                border: 1px solid var(--invoice-green);
+                border-radius: 7px;
+                background: var(--invoice-green);
+                box-shadow: 0 4px 12px rgba(8, 127, 104, 0.2);
+        }
+        div[data-testid="stBaseButton-primary"] button:hover {
+                border-color: var(--invoice-green-dark);
+                background: var(--invoice-green-dark);
+                box-shadow: 0 7px 18px rgba(8, 127, 104, 0.25);
+        }
+        [data-testid="stDataFrame"] {
+                overflow: hidden;
+                border: 1px solid rgba(117, 143, 137, 0.25);
+                border-radius: 9px;
+        }
+        [data-testid="stAlert"] {
+                border-radius: 8px;
+        }
+        @media (max-width: 640px) {
+                main .block-container {
+                        padding: 1rem 0.8rem 2rem;
+                }
+                .invoice-hero {
+                        padding: 1.4rem 1.2rem;
+                }
+                .invoice-hero-title {
+                        gap: 0.5rem;
+                }
+                .invoice-hero-title h1 {
+                        font-size: 1.8rem;
+                }
+        }
+        @media (prefers-reduced-motion: reduce) {
+                * {
+                        scroll-behavior: auto !important;
+                        animation-duration: 0.01ms !important;
+                        animation-iteration-count: 1 !important;
+                        transition-duration: 0.01ms !important;
+                }
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
 )
 
-if uploaded_file and st.button("Process invoice", type="primary"):
-    temp_path = None
-    try:
-        suffix = Path(uploaded_file.name).suffix.lower()
-        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as temp_file:
-            temp_path = Path(temp_file.name)
-            temp_file.write(uploaded_file.getvalue())
 
-        with st.spinner("Extracting and validating invoice fields..."):
-            from main import process_invoice
+def render_spending_chart(records: list[dict]) -> None:
+        """Render an interactive, client-side vendor spend chart."""
+        payload = base64.b64encode(json.dumps(records).encode("utf-8")).decode("ascii")
+        markup = """
+        <section class="chart-shell" aria-label="Spending by vendor">
+            <header class="chart-header">
+                <div>
+                    <p class="eyebrow">SPENDING OVERVIEW</p>
+                    <h2>Largest vendors</h2>
+                </div>
+                <div class="chart-controls">
+                    <label for="vendor-search">Vendor</label>
+                    <input id="vendor-search" type="search" placeholder="Filter vendors" autocomplete="off">
+                    <label class="sr-only" for="currency-filter">Currency</label>
+                    <select id="currency-filter" aria-label="Filter by currency"></select>
+                </div>
+            </header>
+            <div id="spend-list" class="spend-list" aria-live="polite"></div>
+        </section>
+        <style>
+            * { box-sizing: border-box; }
+            body { margin: 0; color: #172a2d; font: 14px/1.45 "Segoe UI", sans-serif; }
+            .chart-shell { padding: 18px 20px; border: 1px solid #dce5e1; border-radius: 10px; background: #f7faf8; }
+            .chart-header { display: flex; align-items: end; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+            .eyebrow { margin: 0 0 3px; color: #087f68; font-size: 10px; font-weight: 800; letter-spacing: 1px; }
+            h2 { margin: 0; font-size: 19px; line-height: 1.2; }
+            .chart-controls { display: flex; align-items: center; gap: 8px; }
+            .chart-controls label { color: #4a605d; font-size: 12px; }
+            input, select { height: 34px; border: 1px solid #cbd9d4; border-radius: 6px; background: #fff; color: #172a2d; font: inherit; }
+            input { width: 145px; padding: 0 9px; }
+            select { padding: 0 26px 0 9px; }
+            input:focus, select:focus { outline: 3px solid rgba(8, 127, 104, 0.2); border-color: #087f68; }
+            .spend-list { display: grid; gap: 9px; }
+            .spend-row { display: grid; grid-template-columns: minmax(110px, 190px) 1fr minmax(82px, auto); align-items: center; gap: 12px; min-height: 28px; }
+            .vendor-name { overflow: hidden; color: #344b47; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+            .bar-track { height: 10px; overflow: hidden; border-radius: 999px; background: #e3ebe7; }
+            .bar-fill { width: 0; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #09846c, #3dbd91 70%, #f0a16e); transition: width 700ms cubic-bezier(.2,.8,.2,1); }
+            .spend-value { color: #172a2d; font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+            .empty-state { padding: 22px 4px; color: #60736e; text-align: center; }
+            .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+            @media (max-width: 600px) {
+                .chart-shell { padding: 14px 12px; }
+                .chart-header { align-items: stretch; flex-direction: column; }
+                .chart-controls { flex-wrap: wrap; }
+                .chart-controls input { flex: 1; min-width: 120px; }
+                .spend-row { grid-template-columns: minmax(75px, 112px) 1fr auto; gap: 7px; }
+                .vendor-name, .spend-value { font-size: 11px; }
+            }
+        </style>
+        <script>
+            const encoded = "__PAYLOAD__";
+            const bytes = Uint8Array.from(atob(encoded), character => character.charCodeAt(0));
+            const records = JSON.parse(new TextDecoder().decode(bytes));
+            const currencyFilter = document.getElementById("currency-filter");
+            const searchInput = document.getElementById("vendor-search");
+            const list = document.getElementById("spend-list");
+            const currencies = [...new Set(records.map(record => record.Currency))].sort();
+            for (const currency of currencies) {
+                const option = document.createElement("option");
+                option.value = currency;
+                option.textContent = currency;
+                currencyFilter.append(option);
+            }
+            function formatAmount(value, currency) {
+                try {
+                    return new Intl.NumberFormat(undefined, {
+                        style: "currency", currency, maximumFractionDigits: 2
+                    }).format(value);
+                } catch {
+                    return `${value.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${currency}`;
+                }
+            }
+            function render() {
+                const query = searchInput.value.trim().toLocaleLowerCase();
+                const visible = records
+                    .filter(record => record.Currency === currencyFilter.value && record.Vendor.toLocaleLowerCase().includes(query))
+                    .sort((left, right) => right.Total - left.Total)
+                    .slice(0, 10);
+                list.replaceChildren();
+                if (!visible.length) {
+                    const empty = document.createElement("p");
+                    empty.className = "empty-state";
+                    empty.textContent = "No vendors match this filter.";
+                    list.append(empty);
+                    return;
+                }
+                const maximum = Math.max(...visible.map(record => record.Total), 0);
+                for (const record of visible) {
+                    const row = document.createElement("div");
+                    row.className = "spend-row";
+                    const vendor = document.createElement("span");
+                    vendor.className = "vendor-name";
+                    vendor.textContent = record.Vendor;
+                    const track = document.createElement("div");
+                    track.className = "bar-track";
+                    track.setAttribute("role", "img");
+                    track.setAttribute("aria-label", `${record.Vendor}: ${formatAmount(record.Total, record.Currency)}`);
+                    const fill = document.createElement("div");
+                    fill.className = "bar-fill";
+                    fill.style.width = `${maximum > 0 ? record.Total / maximum * 100 : 0}%`;
+                    track.append(fill);
+                    const value = document.createElement("span");
+                    value.className = "spend-value";
+                    value.textContent = formatAmount(record.Total, record.Currency);
+                    row.append(vendor, track, value);
+                    list.append(row);
+                }
+            }
+            currencyFilter.addEventListener("change", render);
+            searchInput.addEventListener("input", render);
+            render();
+        </script>
+        """.replace("__PAYLOAD__", payload)
+        components.html(markup, height=420, scrolling=False)
 
-            result = process_invoice(str(temp_path))
+store = InvoiceStore()
 
-        st.success("Invoice processed and validated.")
-        st.json(result)
-        st.download_button(
-            "Download validated JSON",
-            data=json.dumps(result, indent=2, ensure_ascii=False),
-            file_name=f"{Path(uploaded_file.name).stem}.json",
-            mime="application/json",
+uploaded_files = st.file_uploader(
+    "Choose invoice files",
+    type=["pdf", "png", "jpg", "jpeg", "webp"],
+    accept_multiple_files=True,
+)
+
+if uploaded_files:
+    st.caption(f"{len(uploaded_files)} file(s) selected")
+
+if uploaded_files and st.button(f"Process {len(uploaded_files)} invoice(s)", type="primary"):
+    from main import process_invoice
+
+    progress = st.progress(0, text="Preparing batch")
+
+    def update_progress(completed: int, total: int, filename: str) -> None:
+        progress.progress(
+            completed / total if total else 1.0,
+            text=f"{filename} ({completed}/{total})",
         )
-    except ValidationError as exc:
-        st.error("Invoice fields did not pass validation.")
-        st.code(str(exc))
-    except (RuntimeError, OSError, json.JSONDecodeError) as exc:
-        st.error(f"Invoice processing failed: {exc}")
-    finally:
-        if temp_path is not None:
-            temp_path.unlink(missing_ok=True)
+
+    with st.spinner("Processing invoices in sequence..."):
+        outcomes = process_invoice_batch(
+            uploaded_files,
+            store,
+            process_invoice,
+            on_progress=update_progress,
+        )
+
+    counts = {
+        status: sum(outcome["status"] == status for outcome in outcomes)
+        for status in ("Processed", "Needs review", "Duplicate", "Failed")
+    }
+    batch_message = (
+        f"Batch complete: {counts['Processed']} processed, "
+        f"{counts['Needs review']} flagged, {counts['Duplicate']} duplicate, "
+        f"{counts['Failed']} failed."
+    )
+    if counts["Needs review"] or counts["Failed"]:
+        st.warning(batch_message)
+    else:
+        st.success(batch_message)
+
+    st.dataframe(
+        [
+            {
+                "File": outcome["filename"],
+                "Status": outcome["status"],
+                "Vendor": (outcome["invoice"] or {}).get("vendor_name", ""),
+                "Invoice number": (outcome["invoice"] or {}).get("invoice_number", ""),
+                "Total": (outcome["invoice"] or {}).get("total_amount", ""),
+                "Currency": (outcome["invoice"] or {}).get("currency", ""),
+                "Notes": "; ".join(outcome["findings"]) or outcome["message"],
+            }
+            for outcome in outcomes
+        ],
+        hide_index=True,
+        use_container_width=True,
+    )
+
+    csv_buffer = io.StringIO(newline="")
+    csv_writer = csv.DictWriter(
+        csv_buffer,
+        fieldnames=["File", "Status", "Vendor", "Invoice number", "Date", "Total", "Currency", "Notes"],
+    )
+    csv_writer.writeheader()
+    for outcome in outcomes:
+        invoice = outcome["invoice"] or {}
+        csv_writer.writerow(
+            {
+                "File": outcome["filename"],
+                "Status": outcome["status"],
+                "Vendor": invoice.get("vendor_name", ""),
+                "Invoice number": invoice.get("invoice_number", ""),
+                "Date": invoice.get("invoice_date", ""),
+                "Total": invoice.get("total_amount", ""),
+                "Currency": invoice.get("currency", ""),
+                "Notes": "; ".join(outcome["findings"]) or outcome["message"],
+            }
+        )
+    st.download_button(
+        "Download batch CSV",
+        data=csv_buffer.getvalue().encode("utf-8-sig"),
+        file_name="invoice_batch.csv",
+        mime="text/csv",
+    )
+
+    for outcome in outcomes:
+        with st.expander(f"{outcome['status']} · {outcome['filename']}"):
+            st.write(outcome["message"])
+            for finding in outcome["findings"]:
+                st.warning(finding)
+            if outcome["invoice"] is not None:
+                st.json(outcome["invoice"])
+                st.download_button(
+                    "Download invoice JSON",
+                    data=json.dumps(outcome["invoice"], indent=2, ensure_ascii=False),
+                    file_name=f"{Path(outcome['filename']).stem}.json",
+                    mime="application/json",
+                    key=f"download-{outcome['filename']}-{outcome['status']}",
+                )
+
+st.subheader("Spending summary")
+summary = store.spending_summary()
+if summary:
+    render_spending_chart(summary)
+    st.dataframe(summary, hide_index=True, use_container_width=True)
+else:
+    st.caption("Processed invoices will appear here.")
+
+st.subheader("Invoice history")
+history_search = st.text_input("Search vendor, invoice number, or filename")
+history = store.list_invoices(history_search)
+if history:
+    st.dataframe(
+        [
+            {
+                "Vendor": record["vendor_name"],
+                "Invoice number": record["invoice_number"],
+                "Date": record["invoice_date"] or "",
+                "Total": record["total_amount"],
+                "Currency": record["currency"],
+                "Integrity": "Needs review" if audit_invoice(record["invoice"]) else "Checks passed",
+                "File": record["filename"],
+                "Processed": record["processed_at"],
+            }
+            for record in history
+        ],
+        hide_index=True,
+        use_container_width=True,
+    )
+else:
+    st.caption("No matching invoices.")
